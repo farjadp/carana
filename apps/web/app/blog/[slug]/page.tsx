@@ -1,6 +1,6 @@
 // ============================================================================
 // Source: app/blog/[slug]/page.tsx
-// Version: 1.2.0 — 2026-08-24
+// Version: 1.3.0 — 2026-12-04
 // Why: One post. Markdown body (GFM), FAQ block mirrored as FAQPage LD,
 //      Article LD with the English title as alternateName and summary_en as
 //      the abstract, related posts, and the "بعدش چه کار کنم" doors into the
@@ -35,7 +35,7 @@ import { OG_FALLBACK } from "@/lib/seo/entity";
 import { PostCard } from "@/components/blog/post-card";
 import { BlogViewCounter } from "@/components/blog/view-counter";
 import { SuggestionBox } from "@/components/suggestion-box";
-import { fmtDate, getPost, listCategories, relatedPosts } from "@/lib/blog/queries";
+import { BLOG_BYLINE, fmtDate, getPost, listCategories, relatedPosts } from "@/lib/blog/queries";
 import { SITE, breadcrumbLd, faqLd } from "@/lib/seo/local";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { faNumber as fa } from "@goplaza/core";
@@ -111,7 +111,7 @@ export default async function BlogPostPage({ params }: Params) {
           {post.title_en ? <p className="mt-2 font-latin text-sm text-[color:var(--muted-text)]" dir="ltr">{post.title_en}</p> : null}
           {post.excerpt ? <p className="mt-4 text-lg leading-8 text-[color:var(--text)]/85">{post.excerpt}</p> : null}
           <div className="mt-5 flex flex-wrap items-center gap-3 text-xs text-[color:var(--muted-text)]">
-            <span className="font-bold text-[color:var(--text)]">{post.author_name}</span>
+            <span className="font-bold text-[color:var(--text)]">{BLOG_BYLINE}</span>
             <span>·</span>
             <time dateTime={post.published_at ?? undefined}>{fmtDate(post.published_at)}</time>
             {post.reading_minutes ? <><span>·</span><span className="inline-flex items-center gap-1"><Clock size={12} /> {fa(post.reading_minutes)} دقیقه</span></> : null}

@@ -1,10 +1,17 @@
 // ============================================================================
 // Source: lib/blog/queries.ts
-// Version: 1.2.0 — 2026-08-24
+// Version: 1.3.0 — 2026-12-04
 // Why: Read side of the blog for the public pages and the feed.
 // Env / Identity: Anon client; RLS shows published only.
 // ============================================================================
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { brand } from "@goplaza/core";
+
+/**
+ * Every post is written by the team. Not read from `author_name`: the column
+ * default kept the pre-August Persian name, so new rows went on carrying it.
+ */
+export const BLOG_BYLINE = `تیم ${brand.nameFa}`;
 
 export const POST_COLUMNS =
   "id, slug, title, title_en, excerpt, summary_en, cover_url, cover_alt, category_slug, tags, published_at, author_name, reading_minutes, updated_at, view_count";
