@@ -1,6 +1,6 @@
 // ============================================================================
 // Source: lib/blog/generate.ts
-// Version: 2.0.0 — 2026-08-24
+// Version: 2.1.0 — 2026-12-04
 // Why: The data-driven half of the article pipeline: topic → brief → draft →
 //      humanise → images → internal links → row in `blog_posts`.
 //
@@ -13,7 +13,13 @@
 //      insert moved to pipeline.ts so the source-driven writer
 //      (source-writer.ts) shares them. What is left here is topic selection
 //      and the draft prompt. The draft now also produces `key_takeaway`, the
-//      40–60-word block an answer engine can quote whole.
+//      the 40–60-word block an answer engine can quote whole.
+//
+//      v2.1 — the plan is checked, not trusted. The cron asks for one article,
+//      the prompt demanded «at least two» tied to DEMAND, so every run chased
+//      the same list: five heat-pump articles in twelve days. The planner now
+//      offers spares, topic-guard.ts drops anything already written, and a run
+//      with nothing new writes nothing and says so in blog_runs.errors.
 // Env / Identity: Server only. OpenAI + FAL + service role.
 // ============================================================================
 import { generateObject } from "ai";
@@ -38,6 +44,7 @@ import {
   type GenerateResult,
   type Inventory,
 } from "./pipeline";
+import { repeatedTitle } from "./topic-guard";
 
 export type { GenerateResult } from "./pipeline";
 
@@ -73,7 +80,35 @@ const briefSchema = z.object({
 });
 export type Brief = z.infer<typeof briefSchema>;
 
-async function planTopics(n: number, inv: Inventory) {
+/** How far back a topic counts as already covered. Long enough for a season, short enough that Yalda returns next year. */
+const REPEAT_WINDOW_DAYS = 120;
+/** Extra briefs per call, so dropping a repeat does not cost the day's article. */
+const SPARE_BRIEFS = 4;
+
+async function planTopics(n: number, inv: Inventory): Promise<Brief[]> {
+  const admin = createSupabaseAdminClient();
+  const since = new Date(Date.now() - REPEAT_WINDOW_DAYS * 864e5).toISOString();
+  const { data: written, error } = await admin.from("blog_posts").select("title").gte("created_at", since).order("created_at", { ascending: false }).limit(1000);
+  // Without the list there is no check, and an unchecked plan is the bug.
+  if (error) throw new Error(`could not read earlier titles: ${error.message}`);
+  const earlier = (written ?? []).map((w) => String(w.title));
+
+  const fresh: Brief[] = [];
+  const dropped: string[] = [];
+  for (let attempt = 0; attempt < 2 && fresh.length < n; attempt++) {
+    for (const brief of await proposeTopics(n - fresh.length + SPARE_BRIEFS, inv, dropped)) {
+      if (fresh.length >= n) break;
+      const repeat = repeatedTitle(brief.working_title, [...earlier, ...fresh.map((f) => f.working_title)]);
+      if (repeat) dropped.push(`${brief.working_title} (= ${repeat})`);
+      else fresh.push(brief);
+    }
+  }
+  if (dropped.length) console.warn("blog/plan: dropped repeats —", dropped.join(" | "));
+  if (!fresh.length) throw new Error(`every proposed topic was already written: ${dropped.slice(0, 6).join(" | ")}`);
+  return fresh;
+}
+
+async function proposeTopics(n: number, inv: Inventory, rejected: string[]): Promise<Brief[]> {
   const admin = createSupabaseAdminClient();
   const { data: recent } = await admin.from("blog_posts").select("title, category_slug, tags").order("created_at", { ascending: false }).limit(60);
   const recentTitles = (recent ?? []).map((r) => `- [${r.category_slug}] ${r.title}`).join("\n") || "(هیچ)";
@@ -95,7 +130,7 @@ Today: ${new Date().toISOString().slice(0, 10)}. Seasonal hooks: ${seasonalHooks
 FACTS (only these numbers may be used; quote verbatim, WITH THEIR SCOPE — never attribute a Canada-wide number to a city):
 ${factsBlock(inv)}
 
-DEMAND (what people searched and did not find, last 30 days): ${inv.zeroTop.join("؛ ") || "—"}
+DEMAND (typed into our search with no result, last 30 days; a hint about needs, NOT a statistic — never quote it as a number or a trend, and ignore names and spam): ${inv.zeroTop.join("؛ ") || "—"}
 SUGGESTIONS (what people asked us for): ${inv.suggestions.join("؛ ") || "—"}
 
 INVENTORY of linkable paths (must_link only from here):
@@ -103,8 +138,8 @@ ${linkBlock(inv)}
 
 Already written (do not repeat, do not paraphrase):
 ${recentTitles}
-
-Rules: working titles are statements or how-tos, not rhetorical questions, ≤ 70 characters, specific (a city or a number in it when possible); each brief must have a distinct angle; at least two of the ${n} must be tied to a DEMAND or SUGGESTION item; at least one must be a city-specific piece; image scenes follow this photographic style: one object, warm cream, no people, no text.`,
+${rejected.length ? `\nREJECTED just now as repeats — choose different subjects, not different wording:\n${rejected.map((t) => `- ${t}`).join("\n")}\n` : ""}
+Rules: working titles are statements or how-tos, not rhetorical questions, ≤ 70 characters, specific (a city or a number in it when possible); each brief must be about a different SUBJECT from the others and from everything already written (a new adjective, season or «راهنمای واقعی» on an old subject is a repeat); use a DEMAND or SUGGESTION item only where it is a real question we can answer, never to fill a quota; at least one must be a city-specific piece; image scenes follow this photographic style: one object, warm cream, no people, no text.`,
   });
   return object.briefs.slice(0, n);
 }

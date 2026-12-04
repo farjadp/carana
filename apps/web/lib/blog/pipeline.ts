@@ -1,6 +1,6 @@
 // ============================================================================
 // Source: lib/blog/pipeline.ts
-// Version: 1.0.0 — 2026-08-24
+// Version: 1.1.0 — 2026-12-04
 // Why: The parts of the article pipeline that do not care where the topic came
 //      from. Extracted when the source-driven writer (source-writer.ts) was
 //      added, so the data-driven writer (generate.ts) and it share one
@@ -19,6 +19,17 @@
 //        hand it, and every link is checked against that inventory again after
 //        the prose is final; anything unrecognised is demoted to plain text. A
 //        blog that 404s inside itself is worse than no blog.
+//
+//      v1.1 — what November's articles showed (docs/20-content-seo-lessons.md):
+//      · DEMAND counted rows from every source, so terms our own AI suggestion
+//        chips offered (144 of 153 zero-result rows) were planned and
+//        published as «people are searching for…». Typed queries only now,
+//        counted by day rather than by retry.
+//      · SITE_TRUTH: articles sent readers to a language filter and to user
+//        ratings the site does not have, and gave the Canada-wide total as the
+//        number of heat-pump installers.
+//      · The byline comes from brand.ts; the column default still carried the
+//        old Persian name.
 // Env / Identity: Server only. OpenAI + service role.
 // ============================================================================
 import { generateText } from "ai";
@@ -29,6 +40,7 @@ import { CATEGORY_DETAILS } from "@/lib/data/category-details";
 import { cityConfigs } from "@/lib/data/cities";
 import { MIN_INDEXABLE, countCategoryCities } from "@/lib/seo/local";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
+import { BLOG_BYLINE } from "./queries";
 
 export const WRITER_MODEL = process.env.BLOG_MODEL ?? "gpt-4.1";
 export const AUTO_PUBLISH = process.env.BLOG_AUTO_PUBLISH === "true";
@@ -98,14 +110,25 @@ export async function buildInventory() {
   ]);
 
   // Demand signals: zero-result searches (last 30 days) and recent suggestions.
+  // `source = web` is a query somebody typed. `smart` and `chip` are terms WE
+  // put on the page as links; counting a click on them as demand makes the
+  // suggestion its own evidence (06-gotchas, «پرجستجو» chips, 10 Sep).
   const since = new Date(Date.now() - 30 * 864e5).toISOString();
   const [{ data: zero }, { data: sugg }] = await Promise.all([
-    admin.from("search_queries").select("q, city").eq("result_count", 0).gte("created_at", since).limit(200),
+    admin.from("search_queries").select("q, created_at").eq("result_count", 0).eq("source", "web").gte("created_at", since).order("created_at", { ascending: false }).limit(1000),
     admin.from("suggestions").select("body").not("body", "is", null).gte("created_at", since).limit(50),
   ]);
-  const zeroFreq = new Map<string, number>();
-  for (const r of zero ?? []) { const k = String(r.q).trim(); if (k.length > 2) zeroFreq.set(k, (zeroFreq.get(k) ?? 0) + 1); }
-  const zeroTop = [...zeroFreq.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([q, n]) => `${q} (${n})`);
+  // Days, not rows: one visitor retrying three times in a minute is one need.
+  const zeroDays = new Map<string, Set<string>>();
+  for (const row of zero ?? []) {
+    const k = String(row.q).trim();
+    // Crawlers execute the SearchAction template literally: `{search_term_string}`.
+    if (k.length <= 2 || /[{}\\]/.test(k)) continue;
+    const days = zeroDays.get(k) ?? new Set<string>();
+    days.add(String(row.created_at).slice(0, 10));
+    zeroDays.set(k, days);
+  }
+  const zeroTop = [...zeroDays.entries()].sort((a, b) => b[1].size - a[1].size).slice(0, 15).map(([q]) => q);
 
   return {
     targets,
@@ -120,7 +143,7 @@ export async function buildInventory() {
 /** The FACTS block every writer prompt pastes verbatim. */
 export function factsBlock(inv: Inventory): string {
   return [
-    `Canada-wide, all cities: ${inv.total} public listings; ${inv.verified} verified (Canada-wide)`,
+    `Canada-wide, all cities and ALL categories together (restaurants, doctors, lawyers, shops…): ${inv.total} public listings, of which ${inv.verified} are verified. Neither number describes any single trade, category or city.`,
     ...inv.localFacts.map((f) => `${f.label}: ${f.count} → ${f.path}`),
   ].join("\n");
 }
@@ -134,8 +157,25 @@ export function linkBlock(inv: Inventory): string {
 // Voice — one definition, used by every writer
 // ---------------------------------------------------------------------------
 
+/**
+ * What the site actually does. Pasted into every pass, not just the draft: a
+ * rule stated upstream does not survive a rewrite (06-gotchas, «Humanise»).
+ * Check it against the product when search filters, reviews or the
+ * verification flow change.
+ */
+export const SITE_TRUTH = `What پلازا really offers — describe nothing beyond this:
+- Search takes words and filters by city, category and "verified only". There is NO language filter, NO rating filter, NO booking, NO request or quote form. The reader contacts the business directly, using the contact details on its page.
+- Do not tell readers to compare user reviews, ratings or scores on پلازا; most listings have none.
+- "تأییدشده" means one thing: the owner confirmed a one-time code sent to the listing's phone or email. It says nothing about licences, documents, skill or quality.
+- A category count covers the WHOLE category. "ساختمان و تاسیسات در تورنتو: N" is not the number of heat-pump installers, and "فروشگاه و خرده‌فروشی: N" does not mean N shops stock an item. Say what the number counts, or leave it out.
+- Never claim that listed businesses sell a product, offer a package or take an order unless the prompt says so. Tell the reader to phone and ask.
+- Never publish how many times something was searched, and never call searches a trend or rising demand.
+- An illustration must read as one ("اگر…"), never as something a real family did.`;
+
 /** Rules for the first (structured) pass. */
-export const HOUSE_STYLE = `Style: expert but plain; second-person singular خودمانی ("پیدا کن", "بپرس"); never first-person singular ("من", "خودم") and never invented personal anecdotes — the only first person allowed is "ما در پلازا" about the directory's data; written register, not spoken (می‌رسد not می‌رسه, است not ـه، را not رو); GOPLAZA launched in 2026 — never "سال‌ها" or "همیشه" about our own experience; the word "تأییدشده/verified" only for the verified count itself, never as a synonym for "listed"; nim-fasele (نیم‌فاصله) always; Persian digits inside Persian text; keep English proper nouns (city names, RRSP, TFSA, T1, CRA, IRCC) in Latin; no "در این مقاله"; no filler intro; open with the reader's situation in two sentences; end with a short "بعدش چه کار کنم" section that points to the site. Do not invent statistics, prices, laws or names. Where a rule depends on province, say "در انتاریو…" explicitly and keep it general.`;
+export const HOUSE_STYLE = `${SITE_TRUTH}
+
+Style: expert but plain; second-person singular خودمانی ("پیدا کن", "بپرس"); never first-person singular ("من", "خودم") and never invented personal anecdotes — the only first person allowed is "ما در پلازا" about the directory's data; written register, not spoken (می‌رسد not می‌رسه, است not ـه، را not رو); GOPLAZA launched in 2026 — never "سال‌ها" or "همیشه" about our own experience; the word "تأییدشده/verified" only for the verified count itself, never as a synonym for "listed"; nim-fasele (نیم‌فاصله) always; Persian digits inside Persian text; keep English proper nouns (city names, RRSP, TFSA, T1, CRA, IRCC) in Latin; no "در این مقاله"; no filler intro; open with the reader's situation in two sentences; end with a short "بعدش چه کار کنم" section that points to the site. Do not invent statistics, prices, laws or names. Where a rule depends on province, say "در انتاریو…" explicitly and keep it general.`;
 
 /** Rules for the second (humanising) pass. */
 export const HUMAN_VOICE = `- Vary sentence length hard: some very short. Some longer, with a clause that adds a concrete detail. Never three sentences in a row of similar length.
@@ -149,7 +189,9 @@ export const HUMAN_VOICE = `- Vary sentence length hard: some very short. Some l
 - Exactly one place where the article takes a position ("به نظر ما…") and gives the reason for it.
 - One concrete, checkable detail per section — a number we were given, a document name, a month, a neighbourhood.
 - Keep the written register: no spoken/broken forms (می‌رسه، می‌شه، رو، تو به‌جای در). خودمانی means plain and direct, not colloquial spelling.
-- Keep نیم‌فاصله and Persian digits.`;
+- Keep نیم‌فاصله and Persian digits.
+
+${SITE_TRUTH}`;
 
 /**
  * Every number in a piece of text, as Latin-digit tokens.
@@ -204,6 +246,8 @@ async function expandPass(body: string, target: number, extra = ""): Promise<str
     model: openai(WRITER_MODEL),
     temperature: 0.7,
     prompt: `This Persian article is ${wordCount(body)} words; it should be about ${target}. Expand it to roughly ${target} words by adding SUBSTANCE only: a concrete example under each thin section, one comparison table or checklist where it helps, a short "اشتباه‌های رایج" section if there is none. Keep every existing heading, fact, number, link, table and the [INLINE_IMAGE] marker exactly. Do not add filler sentences, do not add an intro or a conclusion paragraph, and do not introduce ANY number, percentage, year, price, law, street, neighbourhood, school or business name that is not already in the text below. Keep نیم‌فاصله and Persian digits.
+
+${SITE_TRUTH}
 ${extra}
 Return only the markdown.
 
@@ -346,7 +390,7 @@ export type PostRow = {
 
 export async function insertPost(row: PostRow) {
   const admin = createSupabaseAdminClient();
-  const { data, error } = await admin.from("blog_posts").insert(row).select("id, slug, title").single();
+  const { data, error } = await admin.from("blog_posts").insert({ ...row, author_name: BLOG_BYLINE }).select("id, slug, title").single();
   if (error) throw error;
   return data as { id: string; slug: string; title: string };
 }
